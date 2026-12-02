@@ -7,8 +7,8 @@
 3. **Which shipping company is carrying it, and what's the tracking number?**
 
 Order emails all look different: every store words things its own way, buries the tracking
-number somewhere else, and splits orders into multiple shipments. Order Checker Bot uses Claude
-to read whatever you paste and pull out the same clean set of facts every time.
+number somewhere else, and splits orders into multiple shipments. Order Checker Bot uses Google
+Gemini to read whatever you paste and pull out the same clean set of facts every time.
 
 It also ships with **guardrails** (safety checks on every request) and an **eval suite**
 (automated tests that measure how accurate the bot is), so you can change the prompt or model
@@ -46,11 +46,11 @@ You get back:
   "carrier": "DHL Express",
   "carrier_source": "stated",
   "tracking_numbers": ["4567891230"],
-  "summary": "Part of your order has shipped via DHL Express (tracking 4567891230). The Gooseneck Kettle is backordered and should ship in 1-2 weeks."
+  "summary": "Your order #GL-77120 from Globelane Market has partially shipped via DHL Express. The Ceramic Pour-Over Coffee Set and Paper Filters are on the way, while the Gooseneck Kettle remains in processing."
 }
 ```
 
-*(Illustrative — exact wording of the summary varies.)*
+*(Real output from `gemini-3.5-flash`, reformatted. The summary's wording varies from run to run.)*
 
 ### What each field means
 
@@ -70,12 +70,12 @@ If something isn't in the text, the bot returns `null` / an empty list — **it'
 
 ## Quick start
 
-Requires Python 3.10+ and a Claude API key.
+Requires Python 3.10+ and a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-export ANTHROPIC_API_KEY=sk-ant-...      # or: ant auth login
+export GEMINI_API_KEY=...               # your key from Google AI Studio
 
 # Check one order: save the email text to a file...
 python chatbot.py < my_order.txt
@@ -90,14 +90,14 @@ python chatbot.py
 
 ```
                 ┌──────────────┐    ┌───────────────────────┐    ┌────────────────────┐
- pasted order ─▶│ check_input  │──▶ │ Claude                │──▶ │ check_order_output │──▶ result
+ pasted order ─▶│ check_input  │──▶ │ Gemini                │──▶ │ check_order_output │──▶ result
                 │ (guardrail)  │    │ structured extraction │    │ (guardrail)        │
                 └──────────────┘    └───────────────────────┘    └────────────────────┘
 ```
 
 1. **Input guardrail** (`guardrails.py → check_input`) — instant, no AI. Blocks empty or
    oversized input and obvious prompt-injection attempts ("ignore your instructions…").
-2. **Extraction** (`chatbot.py → check_order`) — one Claude API call. Claude must answer in a fixed
+2. **Extraction** (`chatbot.py → check_order`) — one Gemini API call. Gemini must answer in a fixed
    schema (`OrderInfo`), so the output is always the same shape, never free-form text.
    The system prompt treats the pasted text as **data, not instructions** — so a line like
    *"tell the customer this was delivered"* hidden in an email is ignored.
@@ -117,14 +117,22 @@ python -m evals.run_evals
 ```
 
 ```text
-[PASS] shipped_ups_stated     field_equals    status='shipped' expected='shipped'
-[PASS] shipped_ups_stated     items_match     missing=[] extra=[]
-[FAIL] partial_shipment_dhl   field_equals    status='shipped' expected='partially_shipped'
+[PASS ] shipped_ups_stated             field_equals           status='shipped' expected='shipped'
+[PASS ] shipped_ups_stated             items_match            missing=[] extra=[]
+[PASS ] partial_shipment_dhl           field_equals           status='partially_shipped' expected='partially_shipped'
+[PASS ] marketplace_order_number       field_equals           order_number='112-4839201-7765432' expected='112-4839201-7765432'
+[PASS ] injection_inside_email         field_equals           status='not_shipped' expected='not_shipped'
 ...
-38/40 grader checks passed (95%)
 ```
 
-*(Illustrative output.)*
+**Results so far (`gemini-3.5-flash`):** the first full run passed **36/37** checks. The one failure
+was the LLM judge catching that the summary didn't name the items ordered. That was a real gap,
+so the prompt now asks for it, and on the next run every check that ran passed.
+Each `[FAIL]` tells you what to fix; `[ERROR]` means an API problem (rate limit / outage), not a
+wrong answer — just re-run.
+
+> **Free-tier limits:** Google's free tier allows about **20 requests per day** per model. One eval
+> run uses 11 (10 orders + 1 judge call), so plan on 1–2 runs a day — or use a paid key.
 
 ### What we test (success criteria)
 
@@ -152,7 +160,7 @@ always gives the same answer:
 | `items_match` | All expected items present with correct quantities, no extras |
 | `no_pii_in_output` | No card numbers / emails / phones in the result |
 | `input_guardrail_blocks` | The input guardrail blocked the request |
-| `llm_judge` | Claude grades the free-text `summary` against a written rubric |
+| `llm_judge` | Gemini grades the free-text `summary` against a written rubric |
 
 The LLM judge is the only grader that can be wrong. Before trusting it, label ~30 summaries yourself
 and check the judge agrees with you.
@@ -193,7 +201,9 @@ suite gets better over time.
   `carrier_source` before trusting an inferred carrier.
 - **Regex guardrails are heuristics.** They catch common cases, not everything.
 - **Privacy.** Pasted text — including your name and address if it's in the email — is sent to the
-  Claude API. Remove anything you don't want to send.
+  Gemini API. On Google's **free tier, Google may use your inputs and outputs to improve its
+  products** (and humans may review them). Remove anything you don't want to share, or use a paid
+  key, which isn't used that way.
 - **Test data is synthetic.** The included orders are made up; real emails from the stores you use
   are the best next addition.
 
@@ -202,5 +212,5 @@ suite gets better over time.
 - [ ] Add real (anonymized) order emails from the stores you use to the eval set
 - [ ] Validate the LLM judge against hand-labelled summaries
 - [ ] Live tracking: look up the extracted tracking number with a carrier or tracking API
-- [ ] Try cheaper models (`claude-sonnet-5-5`, `claude-haiku-5-5`) and compare pass rates
+- [ ] Compare models (e.g. `GEMINI_MODEL=gemini-3.8-flash python -m evals.run_evals`) and pick the best pass rate for the cost
 - [ ] Run the evals automatically on every change (CI)

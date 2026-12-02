@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import re
 
-import anthropic
+import os
+
+from google import genai
+from google.genai import types
 from pydantic import BaseModel
 
+from chatbot import RETRY
 from guardrails import _find_pii
 
-client = anthropic.Anthropic()
-JUDGE_MODEL = "claude-opus-5-5"
+client = genai.Client(http_options=RETRY)  # reads GEMINI_API_KEY from the environment
+JUDGE_MODEL = os.environ.get("GEMINI_JUDGE_MODEL", "gemini-3.5-flash")
 
 
 def _norm(value):
@@ -87,21 +91,20 @@ Be literal: pass only if the rubric is clearly met."""
 
 
 def llm_judge(question: str, answer: str, rubric: str) -> JudgeVerdict:
-    response = client.messages.parse(
+    response = client.models.generate_content(
         model=JUDGE_MODEL,
-        max_tokens=16000,
-        system=JUDGE_SYSTEM,
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    f"<order_text>{question}</order_text>\n"
-                    f"<answer>{answer}</answer>\n"
-                    f"<rubric>{rubric}</rubric>\n\n"
-                    "Does the answer satisfy the rubric?"
-                ),
-            }
-        ],
-        output_format=JudgeVerdict,
+        contents=(
+            f"<order_text>{question}</order_text>\n"
+            f"<answer>{answer}</answer>\n"
+            f"<rubric>{rubric}</rubric>\n\n"
+            "Does the answer satisfy the rubric?"
+        ),
+        config=types.GenerateContentConfig(
+            system_instruction=JUDGE_SYSTEM,
+            response_mime_type="application/json",
+            response_schema=JudgeVerdict,
+        ),
     )
-    return response.parsed_output
+    if response.parsed is None:
+        return JudgeVerdict(passed=False, reasoning=f"judge returned invalid JSON: {response.text!r}")
+    return response.parsed

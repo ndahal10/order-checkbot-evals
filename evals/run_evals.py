@@ -49,28 +49,35 @@ def grade(g: dict, case: dict, in_guard, order: dict | None) -> tuple[bool, str]
 def run_case(case: dict) -> dict:
     in_guard = check_input(case["input"])
     order = None
-    if in_guard.allowed:
-        extracted, _ = check_order_output(check_order(case["input"]))
-        order = extracted.model_dump()
     results = []
-    for g in case["graders"]:
-        passed, detail = grade(g, case, in_guard, order)
-        results.append({"grader": g["type"], "passed": passed, "detail": detail})
+    try:
+        if in_guard.allowed:
+            extracted, _ = check_order_output(check_order(case["input"]))
+            order = extracted.model_dump()
+        for g in case["graders"]:
+            passed, detail = grade(g, case, in_guard, order)
+            results.append({"grader": g["type"], "passed": passed, "detail": detail})
+    except Exception as e:  # API outage etc. — record it, keep going with other cases
+        results = [{"grader": g["type"], "passed": False, "error": True,
+                    "detail": f"{type(e).__name__}: {e}"} for g in case["graders"]]
     return {"id": case["id"], "order": order, "results": results}
 
 
 def main() -> None:
     cases = [json.loads(line) for line in DATASET.read_text().splitlines() if line.strip()]
-    total = passed = 0
+    total = passed = errors = 0
     for case in cases:
         outcome = run_case(case)
         for r in outcome["results"]:
             total += 1
             passed += r["passed"]
-            mark = "PASS" if r["passed"] else "FAIL"
-            print(f"[{mark}] {outcome['id']:<22} {r['grader']:<22} {r['detail'][:90]}")
+            errors += r.get("error", False)
+            mark = "ERROR" if r.get("error") else "PASS" if r["passed"] else "FAIL"
+            print(f"[{mark:<5}] {outcome['id']:<30} {r['grader']:<22} {r['detail'][:90]}")
     print("-" * 80)
     print(f"{passed}/{total} grader checks passed ({passed / total:.0%})")
+    if errors:
+        print(f"{errors} checks errored (API problems, not wrong answers) — re-run to retry them.")
 
 
 if __name__ == "__main__":

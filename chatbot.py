@@ -5,22 +5,32 @@ Paste in an order email / order page from any store, get back structured facts:
   - what was in the order?
   - which carrier / tracking number?
 
-Claude only sees the text you paste. It does NOT look anything up live — so
+The model only sees the text you paste. It does NOT look anything up live — so
 "shipped" means "the pasted text says it shipped". Live tracking (calling a
 carrier or a tracking API) is a later step.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import List, Literal, Optional
 
-import anthropic
+from google import genai
+from google.genai import types
 from pydantic import BaseModel, Field
 
-client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY (or `ant auth login`) from the environment
+# Reads GEMINI_API_KEY from the environment. The free tier often returns
+# 503 "high demand" / 429 "rate limited" — wait and retry instead of failing.
+RETRY = types.HttpOptions(
+    retry_options=types.HttpRetryOptions(
+        attempts=6, initial_delay=2, max_delay=60, http_status_codes=[429, 500, 503, 504]
+    )
+)
+client = genai.Client(http_options=RETRY)
 
-MODEL = "claude-opus-5-5"
+# Override with e.g. `export GEMINI_MODEL=gemini-3.8-flash` to compare models in the evals.
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 
 
 # --- What we extract ------------------------------------------------------------
@@ -28,7 +38,7 @@ MODEL = "claude-opus-5-5"
 # easy: we can check `status == "shipped"` with plain code, no judge needed.
 class Item(BaseModel):
     name: str
-    quantity: int = 1
+    quantity: int
 
 
 class OrderInfo(BaseModel):
@@ -67,6 +77,11 @@ Carrier:
   FedEx is usually 12 or 15 digits; Amazon Logistics starts with "TBA".
 - Otherwise carrier = null and carrier_source = "unknown".
 
+Items: list every item in the order with its quantity (use 1 if no quantity is shown).
+
+Summary: one or two plain sentences for the customer that say the status,
+what was ordered (name the items), and the carrier if known.
+
 Never guess. If something isn't in the text, use null / an empty list.
 Copy order and tracking numbers exactly as written.
 Never include full payment card numbers in your output.
@@ -75,14 +90,18 @@ Never include full payment card numbers in your output.
 
 def check_order(pasted_text: str, model: str = MODEL) -> OrderInfo:
     """Extract structured order facts from pasted order text."""
-    response = client.messages.parse(
+    response = client.models.generate_content(
         model=model,
-        max_tokens=16000,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": f"<order_text>\n{pasted_text}\n</order_text>"}],
-        output_format=OrderInfo,
+        contents=f"<order_text>\n{pasted_text}\n</order_text>",
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+            response_schema=OrderInfo,
+        ),
     )
-    return response.parsed_output
+    if response.parsed is None:
+        raise RuntimeError(f"Model did not return valid order JSON: {response.text!r}")
+    return response.parsed
 
 
 if __name__ == "__main__":
